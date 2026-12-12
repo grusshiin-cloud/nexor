@@ -1,0 +1,8 @@
+# NEXOR: служебные файлы, которые не нужно хранить в git
+_work/
+installer/output/
+installer/exe-test/
+installer/zipinstall/
+*.bak-*
+__pycache__/
+*.pyc
