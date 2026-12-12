@@ -1,6 +1,6 @@
 ﻿# NEXOR - system audit tool
 param()
-$Global:NexorVersion = '1.0.6'
+$Global:NexorVersion = '1.0.7'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, Microsoft.VisualBasic
 
@@ -1339,7 +1339,9 @@ function Find-NexorUpdate {
     $base = ([string]$cfg.UpdateUrl).Trim()
     if (-not $base) { return '' }
     $base = $base.TrimEnd('/')
+    $stamp = '?_=' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $verUrl = if ($base -match '(?i)\.txt$') { $base } else { $base + '/version.txt' }
+    if ($verUrl -match '(?i)^https?://') { $verUrl = $verUrl + $stamp }
     try {
         $remote = (Get-NexorRemoteText $verUrl).Trim()
         $remoteV = [version]$remote
@@ -1365,6 +1367,8 @@ function Check-NexorUpdates {
     $base = ([string]$cfg.UpdateUrl).Trim().TrimEnd('/')
     if ($base -match '(?i)\.txt$') { $base = Split-Path $base -Parent }
     $setupUrl = $base + '/NEXOR-Setup.exe'
+    # Тот же приём против кэша CDN: иначе можно скачать старый установщик.
+    if ($setupUrl -match '(?i)^https?://') { $setupUrl = $setupUrl + '?_=' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
     $tmp = Join-Path $env:TEMP ('NEXOR-Setup-' + $remote + '.exe')
     try {
         if ($setupUrl -match '(?i)^https?://') {

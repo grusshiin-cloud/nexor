@@ -195,7 +195,7 @@ update_url=\\server\share\NEXOR
 
 ## Обновления через GitHub
 
-Релизы лежат в GitHub Releases, клиенты качают их по постоянной ссылке `https://github.com/<owner>/<repo>/releases/latest/download` — в ней всегда два файла последнего релиза: `version.txt` и `NEXOR-Setup.exe`.
+Релизы лежат в GitHub Releases, клиенты качают их по постоянной ссылке `https://github.com/grusshiin-cloud/nexor/releases/latest/download` — в ней всегда два файла последнего релиза: `version.txt` и `NEXOR-Setup.exe`.
 
 Выпуск новой версии:
 
@@ -204,7 +204,7 @@ update_url=\\server\share\NEXOR
 3. Каждый выпуск:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File installer\publish.ps1 -Repo "owner/nexor"
+powershell -NoProfile -ExecutionPolicy Bypass -File installer\publish.ps1 -Repo "grusshiin-cloud/nexor"
 ```
 
 Скрипт сам поднимет версию, пересоберёт `NEXOR.exe` и установщик, впишет адрес обновлений, положит `NEXOR-Setup.exe` и `version.txt` в `installer\output\release` и создаст релиз с этими файлами. Без токена он просто соберёт комплект и покажет ссылку, чтобы прикрепить файлы вручную.
