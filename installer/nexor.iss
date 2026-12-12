@@ -5,7 +5,7 @@
 ; =============================================================
 
 #define AppName "NEXOR"
-#define AppVersion "1.2.1"
+#define AppVersion "1.2.2"
 #define AppPublisher "NEXOR"
 ; Адрес папки обновлений (version.txt + NEXOR-Setup.exe). Пусто — не задаётся.
 #define UpdateUrl "https://github.com/grusshiin-cloud/nexor/releases/latest/download"

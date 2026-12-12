@@ -41,6 +41,14 @@ if (Test-Path -LiteralPath $cfg) {
     Set-Content -LiteralPath (Join-Path $stage 'nexor.cfg') -Value $body -Encoding ASCII
 }
 
+$startCmd = @"
+@echo off
+setlocal
+rem Unblock files extracted from the ZIP (they carry the "from internet" mark),
+rem then start NEXOR.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0' -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue; Start-Process -FilePath '%~dp0NEXOR.exe'"
+"@
+Set-Content -LiteralPath (Join-Path $stage 'Запустить NEXOR.cmd') -Value $startCmd -Encoding ASCII
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
 Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
