@@ -116,7 +116,7 @@ function Test-NexorFolderHasProgram {
 # ============================================================
 function Get-NexorConfig {
     param([string]$BaseDir)
-    $cfg = [pscustomobject]@{ Drives = @(); Admin = $false; Widget = $false; UpdateUrl = '' }
+    $cfg = [pscustomobject]@{ Drives = @(); Admin = $false; Widget = $false; UpdateUrl = ''; Exclude = @(); Schedule = $false }
     $bases = @($BaseDir) + @($PSScriptRoot, (Split-Path -Parent $PSScriptRoot), 'D:\NEXOR', 'C:\Program Files\NEXOR')
     foreach ($base in $bases) {
         if (-not $base) { continue }
@@ -131,6 +131,10 @@ function Get-NexorConfig {
                 if ($t -match '^(?i)admin\s*=\s*(\d+)$' -and $Matches[1] -eq '1') { $cfg.Admin = $true }
                 if ($t -match '^(?i)widget\s*=\s*(\d+)$' -and $Matches[1] -eq '1') { $cfg.Widget = $true }
                 if ($t -match '^(?i)update_url\s*=\s*(.+)$') { $cfg.UpdateUrl = $Matches[1].Trim() }
+                if ($t -match '^(?i)schedule\s*=\s*(\d+)$') { $cfg.Schedule = ($Matches[1] -eq '1') }
+                if ($t -match '^(?i)exclude\s*=\s*(.*)$') {
+                    $cfg.Exclude = @($Matches[1] -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                }
             }
         } catch {}
         break
@@ -140,7 +144,7 @@ function Get-NexorConfig {
 
 # Сохранить настройки в nexor.cfg рядом с программой.
 function Save-NexorConfig {
-    param([string]$BaseDir, $Drives, [bool]$Admin, [bool]$Widget, [string]$UpdateUrl)
+    param([string]$BaseDir, $Drives, [bool]$Admin, [bool]$Widget, [string]$UpdateUrl, $Exclude = @(), [bool]$Schedule = $false)
     if (-not $BaseDir) { return $false }
     $lines = @(
         '# NEXOR configuration',
@@ -148,11 +152,15 @@ function Save-NexorConfig {
         '# admin      = 1 run as administrator',
         '# widget     = 1 monitoring widget in tray at logon',
         '# update_url = base URL of the update folder (version.txt + NEXOR-Setup.exe)',
+        '# schedule   = 1 weekly scheduled scan (Sunday 10:00)',
+        '# exclude    = paths (semicolon-separated) never to scan or delete',
         ('drives=' + (@($Drives) -join ',')),
         ('admin=' + $(if ($Admin) { '1' } else { '0' })),
-        ('widget=' + $(if ($Widget) { '1' } else { '0' }))
+        ('widget=' + $(if ($Widget) { '1' } else { '0' })),
+        ('schedule=' + $(if ($Schedule) { '1' } else { '0' }))
     )
     if ($UpdateUrl) { $lines += ('update_url=' + $UpdateUrl.Trim()) }
+    if (@($Exclude).Count -gt 0) { $lines += ('exclude=' + (@($Exclude) -join ';')) }
     try {
         [System.IO.File]::WriteAllLines((Join-Path $BaseDir 'nexor.cfg'), $lines, (New-Object System.Text.UTF8Encoding($false)))
         return $true
@@ -1562,9 +1570,109 @@ function Invoke-NexorScan {
         } catch {}
     }
 
+    # ---------- 12. Startup apps ----------
+    if (Want 'Startup') {
+        Say 90 'Смотрю автозагрузку'
+        $startup = New-Object System.Collections.ArrayList
+        $runKeys = @(
+            @{ Hive = 'HKCU'; Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' },
+            @{ Hive = 'HKCU'; Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' },
+            @{ Hive = 'HKLM'; Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' },
+            @{ Hive = 'HKLM'; Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce' },
+            @{ Hive = 'HKLM'; Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run' },
+            @{ Hive = 'HKLM'; Path = 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce' }
+        )
+        foreach ($rk in $runKeys) {
+            try {
+                $item = Get-Item -LiteralPath $rk.Path -ErrorAction Stop
+                foreach ($name in $item.GetValueNames()) {
+                    if (-not $name) { continue }
+                    $cmd = [string]$item.GetValue($name)
+                    [void]$startup.Add([pscustomobject]@{ Name = $name; Cmd = $cmd; Key = $rk.Path; Hive = $rk.Hive })
+                }
+            } catch {}
+        }
+        foreach ($sf in @(
+            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'),
+            (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Startup')
+        )) {
+            if (-not [System.IO.Directory]::Exists($sf)) { continue }
+            foreach ($f in (Get-ChildItem -LiteralPath $sf -File -Force -ErrorAction SilentlyContinue)) {
+                [void]$startup.Add([pscustomobject]@{ Name = $f.BaseName; Cmd = $f.FullName; Key = $sf; Hive = 'Папка'; Link = $f.FullName })
+            }
+        }
+        foreach ($st in $startup) {
+            $exe = ''
+            if ($st.Cmd -match '^(?:"([^"]+)"|(\S+?\.exe))') {
+                $exe = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+            }
+            $pub = ''
+            if ($exe -and [System.IO.File]::Exists($exe)) {
+                try { $pub = [string]([System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe)).CompanyName } catch {}
+            }
+            $leaf = if ($exe) { Split-Path -Leaf $exe } else { '' }
+            $lname = ([string]$st.Name + ' ' + $leaf).ToLower()
+            $impact = 'низкое'; $why = 'небольшая утилита, почти не влияет на загрузку'
+            if ($pub -match '(?i)Microsoft') { $impact = 'низкое'; $why = 'системный компонент Microsoft' }
+            elseif ($lname -match '(onedrive|teams|discord|steam|adobe|docker|vmware|jetbrains|dropbox|yandex|telegram|skype|zoom|autodesk|unity|epic)') {
+                $impact = 'высокое'; $why = 'крупное приложение стартует вместе с Windows'
+            } elseif ($lname -match '(update|updater|launcher|helper|agent|sync|tray|report|crash|installer)') {
+                $impact = 'среднее'; $why = 'фоновый обновлятор или служба'
+            } elseif ($pub -match '(?i)(Valve|NVIDIA|Intel|Realtek|AMD)') {
+                $impact = 'низкое'; $why = 'системный или драйверный компонент'
+            }
+            $dd = 'Влияние: ' + $impact + ' — ' + $why + '.'
+            if ($pub) { $dd += ' Издатель: ' + $pub + '.' }
+            $dd += ' Место: ' + $st.Hive + ' · ' + [string]$st.Key
+            if ($exe) { $dd += ' Файл: ' + $exe }
+            $dd += "`n`nКоманда: " + [string]$st.Cmd
+            $canDel = ($st.Hive -eq 'Папка')
+            $hh = if ($canDel) { 'Ярлык из папки автозагрузки можно удалить в Корзину. Запись реестра отключается в Диспетчере задач → Автозагрузка.' } else { 'Запись реестра: отключается в Диспетчере задач → Автозагрузка. NEXOR её только показывает.' }
+            $sev = if ($pub -match '(?i)Microsoft') { 'Safe' } else { 'Caution' }
+            $pth = if ($st.Link) { $st.Link } else { '' }
+            [void]$Results.Add((New-Finding 'Автозагрузка' $sev ('Автозагрузка: ' + $st.Name + ' (' + $st.Hive + ')') $dd $pth 0 $canDel $hh))
+        }
+    }
+
+    # ---------- 13. Leftovers ----------
+    if (Want 'Leftovers') {
+        Say 92 'Ищу остатки удалённых программ'
+        $idx = Get-NexorInstalledIndex
+        $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:LOCALAPPDATA, $env:APPDATA) |
+            Where-Object { $_ -and [System.IO.Directory]::Exists($_) } | Select-Object -Unique
+        $skipNames = '(?i)^(microsoft|windows|common files|package cache|temp|temp2|nvidia|intel|amd|realtek|google|mozilla|apple|com\.adobe\.|adobe|steam|epic|gog|battle\.net|ubisoft|electronic arts|ea games|riot games|xboxgames|programs|packages|connecteddevicesplatform|comms|d3dscache|publishers|zoom|dropbox|docker|vmware|jetbrains|yandex|telegram|skype|autodesk|unity|squirrelmachineinstalls|usoshared|battleye|easyanticheat|windows defender|windef|installer|recovery)'
+        foreach ($root in $roots) {
+            $found = 0
+            foreach ($dir in (Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+                if ($found -ge 12 -or (Test-NexorCancelled $Progress)) { break }
+                if ($dir.Name -match $skipNames) { continue }
+                if ($dir.LastWriteTime -gt (Get-Date).AddDays(-60)) { continue }
+                $full = $dir.FullName.TrimEnd('\')
+                $known = $false
+                foreach ($f in $idx.Folders) {
+                    if ($full -eq $f -or $full.StartsWith($f + '\') -or $f.StartsWith($full + '\')) { $known = $true; break }
+                }
+                if (-not $known) {
+                    $n = $dir.Name.ToLower()
+                    foreach ($nm in $idx.Names) {
+                        if ($nm.Length -ge 4 -and ($n -eq $nm -or $n.Contains($nm) -or $nm.Contains($n))) { $known = $true; break }
+                    }
+                }
+                if ($known) { continue }
+                [long]$size = 0
+                try { $size = [long](Get-ChildItem -LiteralPath $full -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } catch {}
+                if ($size -lt 50MB) { continue }
+                $dd = 'Папка ' + [math]::Round($size / 1MB, 0) + ' МБ, изменена ' + $dir.LastWriteTime.ToString('dd.MM.yyyy') + '. В списке установленных программ не найдена.'
+                $hh = 'Проверьте, что программа действительно удалена: зайдите в папку. Удаляйте галочкой, только если уверены: это данные, а не программа.'
+                [void]$Results.Add((New-Finding 'Остатки программ' 'Caution' ('Остаток: ' + $dir.Name) $dd $full $size $true $hh $null $false))
+                $found++
+            }
+        }
+    }
+
     # Диски, которые пользователь не отмечал, выкидываем из результатов —
     # включая пути профиля на C: и программы, стоящие на «запрещённом» диске.
-    $driveCats = @('Ненужные файлы', 'Служебные файлы', 'Программы', 'Игры', 'Пустые папки', 'Ярлыки', 'Загрузки', 'Дубликаты', 'Диски')
+    $driveCats = @('Ненужные файлы', 'Служебные файлы', 'Программы', 'Игры', 'Пустые папки', 'Ярлыки', 'Загрузки', 'Дубликаты', 'Диски', 'Большие файлы', 'Остатки программ', 'Автозагрузка')
     $allowedSet = @(Get-NexorAllowedLetters)
     foreach ($f in @($Results)) {
         if ($driveCats -notcontains [string]$f.Category) { continue }
@@ -1577,6 +1685,22 @@ function Invoke-NexorScan {
         }
         if (-not $allowedPath) { [void]$Results.Remove($f) }
     }
+
+    # Исключённые пользователем папки: находки внутри них не показываем.
+    try {
+        $excl = @((Get-NexorConfig).Exclude | Where-Object { $_ })
+        if ($excl.Count -gt 0) {
+            foreach ($f in @($Results)) {
+                $paths = @(($f.Path -split "`n") | Where-Object { $_ -match '^[A-Za-z]:\\' })
+                if ($paths.Count -eq 0) { continue }
+                $allEx = $true
+                foreach ($pth in $paths) {
+                    if (-not (Test-NexorUnderFolder $pth $excl)) { $allEx = $false; break }
+                }
+                if ($allEx) { [void]$Results.Remove($f) }
+            }
+        }
+    } catch {}
 
     if ($Progress) { $Progress['Percent'] = 100; $Progress['Phase'] = 'Готово' }
     return $Results

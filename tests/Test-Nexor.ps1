@@ -99,6 +99,44 @@ try {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+Write-Host 'config exclude and schedule'
+$td = Join-Path $env:TEMP ('nexor-cfg-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $td -Force | Out-Null
+try {
+    $cfgText = @(
+        'drives=C',
+        'admin=0',
+        'widget=0',
+        'schedule=1',
+        'exclude=D:\Work;E:\Games'
+    ) -join [Environment]::NewLine
+    Set-Content -LiteralPath (Join-Path $td 'nexor.cfg') -Value $cfgText -Encoding ASCII
+    $c = Get-NexorConfig -BaseDir $td
+    Check 'exclude parsed'        (@($c.Exclude).Count -eq 2)
+    Check 'exclude first path'    (@($c.Exclude)[0] -eq 'D:\Work')
+    Check 'schedule parsed'       ([bool]$c.Schedule)
+} finally {
+    Remove-Item -LiteralPath $td -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host 'disk map'
+$dm = Join-Path $env:TEMP ('nexor-map-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dm -Force | Out-Null
+try {
+    $sub = Join-Path $dm 'sub'
+    New-Item -ItemType Directory -Path $sub -Force | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $dm 'a.bin'), (New-Object byte[] 4096))
+    [IO.File]::WriteAllBytes((Join-Path $sub 'b.bin'), (New-Object byte[] 8192))
+    $out = Join-Path $dm 'map.json'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'lib\DiskMap.ps1') -Root $dm -Out $out -MaxDepth 2 | Out-Null
+    $j = Get-Content -LiteralPath $out -Raw -Encoding UTF8 | ConvertFrom-Json
+    Check 'map json created'      (Test-Path -LiteralPath $out)
+    Check 'map total size'        ([long]$j.s -ge 12288)
+    Check 'map has children'      (@($j.c).Count -ge 1)
+} finally {
+    Remove-Item -LiteralPath $dm -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($script:fail -gt 0) {
     Write-Host ('FAILED: ' + $script:fail)
     exit 1

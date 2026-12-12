@@ -1,6 +1,6 @@
 ﻿# NEXOR - system audit tool
 param()
-$Global:NexorVersion = '1.1.0'
+$Global:NexorVersion = '1.2.0'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, Microsoft.VisualBasic
 
@@ -85,6 +85,9 @@ $configWidget = [bool]$cfg.Widget
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $isElevatedArg = ($args -contains '--elevated')
 $isWidgetArg = ($args -contains '--widget')
+$Global:NexorExclude = @($cfg.Exclude | Where-Object { $_ })
+$Global:AutoScan = ($args -contains '--auto')
+$Global:AutoExit = ($args -contains '--exit')
 $Global:IsWidget = $isWidgetArg
 $Global:ShowTray = ($isWidgetArg -or $configWidget)
 # Если нас запустил NEXOR.exe (лаунчер), он уже показывал UAC. Когда пользователь
@@ -390,6 +393,7 @@ if ($wantAdmin -and -not $admin -and -not $isElevatedArg -and -not $isWidgetArg 
         <Button x:Name="BtnApps" Style="{StaticResource Btn}" Content="Программы" Margin="7,0,0,0"/>
         <Button x:Name="BtnMisc" Style="{StaticResource Btn}" Content="Разное" Margin="7,0,0,0"/>
         <Button x:Name="BtnReport" Style="{StaticResource Btn}" Content="Отчёт" Margin="7,0,0,0"/>
+        <Button x:Name="BtnMap" Style="{StaticResource Btn}" Content="Карта диска" Margin="7,0,0,0" ToolTip="Показать, что занимает место на диске"/>
         <Button x:Name="BtnMonitor" Style="{StaticResource Btn}" Content="Мониторинг" Margin="7,0,0,0"/>
         <Button x:Name="BtnSettings" Style="{StaticResource Btn}" Content="Настройки" Margin="7,0,0,0"/>
       </StackPanel>
@@ -936,7 +940,7 @@ $MainStatusBar = G 'MainStatusBar'
 $BtnDelete = G 'BtnDelete'; $BtnOpen = G 'BtnOpen'; $BtnRecycle = G 'BtnRecycle'
 $BtnService = G 'BtnService'; $BtnServiceOn = G 'BtnServiceOn'; $BtnUninstall = G 'BtnUninstall'
 $BtnScanAll = G 'BtnScanAll'; $BtnJunk = G 'BtnJunk'; $BtnServices = G 'BtnServices'
-$BtnApps = G 'BtnApps'; $BtnReport = G 'BtnReport'
+$BtnApps = G 'BtnApps'; $BtnReport = G 'BtnReport'; $BtnMap = G 'BtnMap'
 $BtnGames = G 'BtnGames'; $BtnMisc = G 'BtnMisc'
 $BtnSettings = G 'BtnSettings'
 $TxtSearch = G 'TxtSearch'; $BtnSort = G 'BtnSort'
@@ -1380,6 +1384,150 @@ function Show-NexorOnboarding {
     } catch {}
 }
 
+function Show-DrivePicker {
+    $x = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NEXOR · карта диска" Width="380" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        Background="#0B0D10" ResizeMode="NoResize" FontFamily="Segoe UI">
+  <StackPanel Margin="20">
+    <TextBlock Text="Карта диска" FontSize="16" FontWeight="Bold" Foreground="#E8EAED"/>
+    <TextBlock Text="Покажу, что занимает место: папки и файлы, размеры. Откроется в браузере." FontSize="11" Foreground="#8A8F98" TextWrapping="Wrap" Margin="0,4,0,12"/>
+    <ComboBox x:Name="CmbDrv" FontSize="12"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+      <Button x:Name="BtnNo" Content="Отмена" Padding="14,6" Margin="0,0,8,0"/>
+      <Button x:Name="BtnGo" Content="Построить" Padding="14,6"/>
+    </StackPanel>
+  </StackPanel>
+</Window>
+"@
+    $w = [System.Windows.Markup.XamlReader]::Parse($x)
+    $cb = $w.FindName('CmbDrv')
+    foreach ($d in ([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [System.IO.DriveType]::Fixed -and $_.IsReady })) {
+        $item = New-Object System.Windows.Controls.ComboBoxItem
+        $free = [math]::Round($d.AvailableFreeSpace / 1GB, 1)
+        $total = [math]::Round($d.TotalSize / 1GB, 1)
+        $item.Content = ($d.Name + '  ·  свободно ' + $free + ' из ' + $total + ' ГБ')
+        $item.Tag = $d.Name
+        [void]$cb.Items.Add($item)
+    }
+    if ($cb.Items.Count -gt 0) { $cb.SelectedIndex = 0 }
+    $script:mapPick = ''
+    $w.FindName('BtnNo').Add_Click({ $w.Close() })
+    $w.FindName('BtnGo').Add_Click({
+        $sel = $w.FindName('CmbDrv').SelectedItem
+        if ($sel) { $script:mapPick = [string]$sel.Tag }
+        $w.Close()
+    })
+    $w.ShowDialog() | Out-Null
+    return $script:mapPick
+}
+
+function Build-NexorMapHtml {
+    param($JsonPath, $OutPath, $Root)
+    $tree = Get-Content -LiteralPath $JsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    [long]$total = [long]$tree.s
+    $rects = New-Object System.Collections.ArrayList
+    $script:mapRects = $rects
+    $colors = @('#2f6fb0', '#3f8f5f', '#b07a2f', '#8b5cf6', '#6b7280')
+    function Add-NodeRect($node, [double]$x, [double]$y, [double]$w, [double]$h, [int]$depth) {
+        if (-not $node -or $w -lt 0.5 -or $h -lt 0.5) { return }
+        if ($depth -gt 0) {
+            $idx = [Math]::Min($depth - 1, 4)
+            $col = if ([string]$node.t -eq 'f') { '#556070' } else { $colors[$idx] }
+            [void]$script:mapRects.Add([pscustomobject]@{ x = $x; y = $y; w = $w; h = $h; d = $depth; n = [string]$node.n; s = [long]$node.s; c = $col })
+        }
+        if ($depth -ge 4) { return }
+        $kids = @($node.c | Where-Object { $_ -and [long]$_.s -gt 0 } | Sort-Object { [long]$_.s } -Descending)
+        if ($kids.Count -eq 0) { return }
+        [long]$ks = 0
+        foreach ($k in $kids) { $ks += [long]$k.s }
+        if ($ks -le 0) { return }
+        $horiz = ($depth % 2 -eq 0)
+        $pos = if ($horiz) { $x } else { $y }
+        foreach ($k in $kids) {
+            $frac = [double]([long]$k.s) / [double]$ks
+            if ($horiz) {
+                $kw = $w * $frac
+                Add-NodeRect $k $pos $y $kw $h ($depth + 1)
+                $pos += $kw
+            } else {
+                $kh = $h * $frac
+                Add-NodeRect $k $x $pos $w $kh ($depth + 1)
+                $pos += $kh
+            }
+        }
+    }
+    Add-NodeRect $tree 0 0 1200 700 0
+
+    $sv = New-Object System.Text.StringBuilder
+    [void]$sv.Append('<svg viewBox="0 0 1200 700" xmlns="http://www.w3.org/2000/svg">')
+    foreach ($r in ($rects | Sort-Object d)) {
+        $nm = [System.Security.SecurityElement]::Escape($r.n)
+        $sz = Format-Size $r.s
+        [void]$sv.Append('<rect x="' + [math]::Round($r.x, 1) + '" y="' + [math]::Round($r.y, 1) + '" width="' + [math]::Round($r.w, 1) + '" height="' + [math]::Round($r.h, 1) + '" fill="' + $r.c + '" opacity="0.92"><title>' + $nm + ' — ' + $sz + '</title></rect>')
+        if ($r.d -le 3 -and $r.w -gt 62 -and $r.h -gt 17) {
+            $label = if ($r.n.Length -gt 24) { $r.n.Substring(0, 22) + '…' } else { $r.n }
+            [void]$sv.Append('<text x="' + [math]::Round($r.x + 4, 1) + '" y="' + [math]::Round($r.y + 13, 1) + '" fill="#ffffff" font-size="10" font-family="Segoe UI, Arial">' + [System.Security.SecurityElement]::Escape($label) + '</text>')
+            if ($r.h -gt 32) {
+                [void]$sv.Append('<text x="' + [math]::Round($r.x + 4, 1) + '" y="' + [math]::Round($r.y + 26, 1) + '" fill="#d8dce3" font-size="9" font-family="Segoe UI, Arial">' + $sz + '</text>')
+            }
+        }
+    }
+    [void]$sv.Append('</svg>')
+
+    $html = @"
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>NEXOR · карта ROOT</title>
+<style>
+body{background:#0b0d10;color:#e8eaed;font-family:Segoe UI,Arial;margin:0;padding:20px}
+h1{font-size:18px;margin:0 0 4px}
+.sub{color:#8a8f98;font-size:12px;margin-bottom:14px}
+svg{width:100%;height:auto;background:#12151a;border-radius:12px;display:block}
+rect{stroke:#0b0d10;stroke-width:1}
+.legend{color:#8a8f98;font-size:11px;margin-top:12px}
+b{color:#e8eaed}
+</style></head><body>
+<h1>Карта диска ROOT</h1>
+<div class="sub">Всего <b>TOTALSIZE</b>. Наведите на прямоугольник — покажет имя и размер. Вложенность: папки → папки → файлы.</div>
+SVG
+<div class="legend">Прямоугольники: синий — папки верхнего уровня, зелёный — вложенные, оранжевый — ещё глубже, серый — файлы. Площадь пропорциональна размеру.</div>
+</body></html>
+"@
+    $html = $html.Replace('ROOT', $Root).Replace('TOTALSIZE', (Format-Size $total)).Replace('SVG', $sv.ToString())
+    [System.IO.File]::WriteAllText($OutPath, $html, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Start-NexorDiskMap {
+    param([string]$Root)
+    try {
+        $tmp = Join-Path $env:TEMP ('nexor-map-' + [guid]::NewGuid().ToString('N') + '.json')
+        $Global:MapJson = $tmp
+        $Global:MapRoot = $Root
+        $Global:MapJob = Start-Job -FilePath (Join-Path $appDir 'lib\DiskMap.ps1') -ArgumentList $Root, $tmp
+        $TxtStatus.Text = 'Строю карту ' + $Root + ' — до минуты…'
+        $Global:MapTimer = New-Object Windows.Threading.DispatcherTimer
+        $Global:MapTimer.Interval = [TimeSpan]::FromSeconds(1)
+        $Global:MapTimer.Add_Tick({
+            try {
+                if ($Global:MapJob.State -eq 'Completed') {
+                    $Global:MapTimer.Stop()
+                    $out = Join-Path $env:TEMP 'nexor-diskmap.html'
+                    Build-NexorMapHtml -JsonPath $Global:MapJson -OutPath $out -Root $Global:MapRoot
+                    Start-Process $out
+                    $TxtStatus.Text = 'Карта диска открыта в браузере'
+                    Remove-Job $Global:MapJob -Force
+                } elseif ($Global:MapJob.State -eq 'Failed') {
+                    $Global:MapTimer.Stop()
+                    $TxtStatus.Text = 'Не удалось построить карту диска'
+                    Remove-Job $Global:MapJob -Force
+                }
+            } catch { $Global:MapTimer.Stop(); $TxtStatus.Text = 'Ошибка карты: ' + $_.Exception.Message }
+        })
+        $Global:MapTimer.Start()
+    } catch { $TxtStatus.Text = 'Ошибка карты: ' + $_.Exception.Message }
+}
+
 function Show-HistoryDialog {
     $path = Get-NexorHistoryPath
     $lines = @()
@@ -1493,6 +1641,23 @@ function Check-NexorUpdates {
 }
 
 # ---- настройки ----
+function Set-NexorScheduleTask {
+    param([bool]$Enabled)
+    $tn = 'NEXOR weekly scan'
+    try {
+        if ($Enabled) {
+            $exe = Join-Path $appDir 'NEXOR.exe'
+            if (-not (Test-Path -LiteralPath $exe)) { return }
+            $tr = '"' + $exe + '" --auto --exit'
+            & schtasks.exe /Create /F /SC WEEKLY /D SUN /ST 10:00 /TN $tn /TR $tr /RL LIMITED 2>&1 | Out-Null
+            Log-Nexor ('расписание включено: ' + $tr)
+        } else {
+            & schtasks.exe /Delete /F /TN $tn 2>&1 | Out-Null
+            Log-Nexor 'расписание выключено'
+        }
+    } catch {}
+}
+
 function Show-SettingsDialog {
     $cfg = Get-NexorConfig -BaseDir $appDir
     $x = @'
@@ -1511,6 +1676,9 @@ function Show-SettingsDialog {
     <TextBlock Text="Папка обновлений (version.txt и NEXOR-Setup.exe)" FontSize="11" Foreground="#8A8F98" Margin="0,16,0,6"/>
     <TextBox x:Name="TxtUpdate" Background="#14161A" Foreground="#E8EAED" BorderBrush="#1F2228"
              BorderThickness="1" Padding="8,5" FontSize="11.5"/>
+    <TextBlock Text="Исключения: папки, которые не трогать (по одной в строке)" FontSize="11" Foreground="#8A8F98" Margin="0,14,0,6"/>
+    <TextBox x:Name="TxtExclude" Height="58" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" Background="#14161A" Foreground="#E8EAED" BorderBrush="#1F2228" BorderThickness="1" Padding="8,5" FontSize="11.5"/>
+    <CheckBox x:Name="ChkSchedule" Content="Проверять автоматически раз в неделю (вс, 10:00)" Foreground="#E8EAED" FontSize="12" Margin="0,12,0,0"/>
     <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
       <Button x:Name="BtnSave" Content="Сохранить" Padding="16,7"/>
       <Button x:Name="BtnCancel" Content="Отмена" Padding="16,7" Margin="8,0,0,0"/>
@@ -1525,6 +1693,8 @@ function Show-SettingsDialog {
     $dw.FindName('ChkAdmin').IsChecked = [bool]$cfg.Admin
     $dw.FindName('ChkWidget').IsChecked = [bool]$cfg.Widget
     $dw.FindName('TxtUpdate').Text = [string]$cfg.UpdateUrl
+    $dw.FindName('TxtExclude').Text = (@($cfg.Exclude) -join [Environment]::NewLine)
+    $dw.FindName('ChkSchedule').IsChecked = [bool]$cfg.Schedule
 
     $panel = $dw.FindName('DrivesPanel')
     $allowed = @($cfg.Drives)
@@ -1548,8 +1718,14 @@ function Show-SettingsDialog {
         foreach ($c in @($panel.Children)) {
             if ($c -is [System.Windows.Controls.CheckBox] -and $c.IsChecked) { $letters += [string]$c.Tag }
         }
+        $exLines = @(([string]$dw.FindName('TxtExclude').Text) -split "?
+" | ForEach-Object { $_.Trim().TrimEnd('\') } | Where-Object { $_.Length -gt 3 })
+        $doSched = [bool]$dw.FindName('ChkSchedule').IsChecked
         $saved = Save-NexorConfig -BaseDir $appDir -Drives $letters -Admin ([bool]$dw.FindName('ChkAdmin').IsChecked) `
-            -Widget ([bool]$dw.FindName('ChkWidget').IsChecked) -UpdateUrl ([string]$dw.FindName('TxtUpdate').Text)
+            -Widget ([bool]$dw.FindName('ChkWidget').IsChecked) -UpdateUrl ([string]$dw.FindName('TxtUpdate').Text) `
+            -Exclude $exLines -Schedule $doSched
+        Set-NexorScheduleTask $doSched
+        $Global:NexorExclude = $exLines
         if ($saved) {
             [System.Windows.MessageBox]::Show("Сохранено.`n`nДиски применятся при следующей проверке. Права администратора и значок в трее — после перезапуска NEXOR.", 'NEXOR · настройки', 'OK', 'Information') | Out-Null
             $dw.Close()
@@ -1561,6 +1737,7 @@ function Show-SettingsDialog {
     [void]$dw.ShowDialog()
 }
 $BtnSettings.Add_Click({ Show-SettingsDialog })
+$BtnMap.Add_Click({ $r = Show-DrivePicker; if ($r) { Start-NexorDiskMap $r } })
 # ---- выделить всё безопасное ----
 function Select-AllSafe {
     $Global:SuppressCheckEvent = $true
@@ -1826,6 +2003,12 @@ $timer.Add_Tick({
                 $Global:NexorTray.ShowBalloonTip(6000, 'NEXOR', ('Проверка завершена. Найдено пунктов: ' + $Global:AllRows.Count), [System.Windows.Forms.ToolTipIcon]::Info)
             }
         } catch {}
+        if ($Global:AutoScan -and $Global:AutoExit) {
+            $Global:AutoClose = New-Object Windows.Threading.DispatcherTimer
+            $Global:AutoClose.Interval = [TimeSpan]::FromSeconds(3)
+            $Global:AutoClose.Add_Tick({ $Global:AutoClose.Stop(); $win.Close() })
+            $Global:AutoClose.Start()
+        }
         if ($sync['Cancel']) {
             $TxtPhase.Text = 'Сканирование остановлено'
             $TxtStatus.Text = 'Остановлено — показаны уже найденные пункты'
@@ -1852,8 +2035,8 @@ $ListFindings.AddHandler([System.Windows.Controls.CheckBox]::UncheckedEvent, $ch
 $Global:Sections = [ordered]@{
     'Junk'     = @{ Label = 'Мусор';      Hint = 'временные файлы, кэши, остатки обновлений, загрузки'; Modes = @('Junk', 'Downloads'); Cats = @('Ненужные файлы', 'Служебные файлы', 'Загрузки') }
     'Games'    = @{ Label = 'Игры';       Hint = 'установленные игры и следы удалённых'; Modes = @('Games'); Cats = @('Игры') }
-    'Services' = @{ Label = 'Службы';     Hint = 'сторонние службы и автозагрузка'; Modes = @('Services'); Cats = @('Службы', 'Автозагрузка') }
-    'Apps'     = @{ Label = 'Программы';  Hint = 'установленные программы и приложения Магазина'; Modes = @('Apps'); Cats = @('Программы') }
+    'Services' = @{ Label = 'Службы';     Hint = 'сторонние службы и автозагрузка'; Modes = @('Services', 'Startup'); Cats = @('Службы', 'Автозагрузка') }
+    'Apps'     = @{ Label = 'Программы';  Hint = 'установленные программы, приложения Магазина и остатки'; Modes = @('Apps', 'Leftovers'); Cats = @('Программы', 'Остатки программ') }
     'Misc'     = @{ Label = 'Разное';     Hint = 'дубликаты, большие файлы, пустые папки, ярлыки, диски, стабильность'; Modes = @('Duplicates', 'BigFiles', 'EmptyDirs', 'Shortcuts', 'Disks', 'Stability'); Cats = @('Дубликаты', 'Большие файлы', 'Пустые папки', 'Ярлыки', 'Диски', 'Стабильность') }
 }
 $Global:Section = 'Junk'
@@ -2305,6 +2488,7 @@ $BtnDelete.Add_Click({
                     if ($hasBin) { $skipped += ($pp + '  - внутри есть программы'); continue }
                 }
             }
+            if ($Global:NexorExclude.Count -gt 0 -and (Test-NexorUnderFolder $pp $Global:NexorExclude)) { $skipped += ($pp + '  - исключённая папка'); continue }
             if ($seenTargets.Add($pp)) { $targets.Add($pp) }
         }
     }
@@ -2412,6 +2596,17 @@ $BtnDelete.Add_Click({
         ok = $ok; fail = $fail; busy = $busy; items = $okItems; bytes = $deletedBytes
     })
     [System.Windows.MessageBox]::Show($msg2, 'NEXOR', 'OK', 'Information')
+    if ($ok -gt 0) {
+        $ansBin = [System.Windows.MessageBox]::Show('Очистить Корзину сейчас? Освободить место сразу — файлы уже не вернуть.', 'NEXOR · Корзина', [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
+        if ($ansBin -eq [System.Windows.MessageBoxResult]::Yes) {
+            try {
+                Clear-RecycleBin -Force -ErrorAction Stop
+                [System.Windows.MessageBox]::Show('Корзина очищена — место освобождено.', 'NEXOR', 'OK', 'Information') | Out-Null
+            } catch {
+                [System.Windows.MessageBox]::Show('Не удалось очистить Корзину: ' + $_.Exception.Message, 'NEXOR', 'OK', 'Warning') | Out-Null
+            }
+        }
+    }
 })
 
 # ---- report ----
@@ -3175,8 +3370,17 @@ $ErrorActionPreference = 'Continue'
 try { Update-LifetimeStats } catch {}
 
 # Первый запуск: короткий онбординг (у виджета — не показываем).
-if (-not $Global:IsWidget -and -not (Test-Path -LiteralPath (Get-NexorOnboardedPath))) {
+if (-not $Global:IsWidget -and -not $Global:AutoScan -and -not (Test-Path -LiteralPath (Get-NexorOnboardedPath))) {
     try { Show-NexorOnboarding } catch {}
+}
+
+if ($Global:AutoScan) { try { $win.WindowState = 'Minimized'; $win.ShowInTaskbar = $false } catch {} }
+
+if ($Global:AutoScan) {
+    $Global:AutoTimer = New-Object Windows.Threading.DispatcherTimer
+    $Global:AutoTimer.Interval = [TimeSpan]::FromSeconds(2)
+    $Global:AutoTimer.Add_Tick({ $Global:AutoTimer.Stop(); Start-Scan 'All' })
+    $Global:AutoTimer.Start()
 }
 
 $null = $win.ShowDialog()
