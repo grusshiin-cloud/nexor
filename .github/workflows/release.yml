@@ -1,0 +1,50 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Версия без v, например 1.1.0'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine version
+        id: v
+        shell: pwsh
+        run: |
+          $v = '${{ github.ref_name }}'
+          if ($v -match '^v\d+\.\d+\.\d+$') { $v = $v.Substring(1) } else { $v = '${{ inputs.version }}' }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Building NEXOR $v"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Build (exe, setup, portable zip, checksums)
+        shell: pwsh
+        run: ./installer/publish.ps1 -Repo "${{ github.repository }}" -Version "${{ steps.v.outputs.version }}" -SkipUpload
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.v.outputs.version }}
+          name: NEXOR ${{ steps.v.outputs.version }}
+          draft: false
+          prerelease: false
+          files: |
+            installer/output/release/NEXOR-Setup.exe
+            installer/output/release/NEXOR-Portable.zip
+            installer/output/release/version.txt
+            installer/output/release/SHA256SUMS.txt

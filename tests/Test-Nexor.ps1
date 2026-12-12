@@ -76,6 +76,29 @@ Check 'size kilobytes'             ((Format-Size 512000).StartsWith('500'))
 Check 'size megabytes'             ((Format-Size 1572864).StartsWith('2'))
 Check 'size gigabytes'             ((Format-Size 2147483648).StartsWith('2'))
 
+Write-Host 'hash and big-file helpers'
+$tmp = Join-Path $env:TEMP ('nexor-hash-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+try {
+    $a = Join-Path $tmp 'a.bin'
+    $b = Join-Path $tmp 'b.bin'
+    $c = Join-Path $tmp 'c.bin'
+    $bytes = New-Object byte[] 1048576
+    (New-Object Random 7).NextBytes($bytes)
+    [IO.File]::WriteAllBytes($a, $bytes)
+    [IO.File]::WriteAllBytes($b, $bytes)
+    $bytes[0] = [byte](($bytes[0] + 1) % 256)
+    [IO.File]::WriteAllBytes($c, $bytes)
+    Check 'hash equal for copies'      ((Get-NexorFileHash $a) -eq (Get-NexorFileHash $b))
+    Check 'hash differs for other'     ((Get-NexorFileHash $a) -ne (Get-NexorFileHash $c))
+    Check 'quick hash equal'           ((Get-NexorFileHash $a 4096) -eq (Get-NexorFileHash $b 4096))
+    Check 'quick hash differs'         ((Get-NexorFileHash $a 4096) -ne (Get-NexorFileHash $c 4096))
+    Check 'skip system dir'            (Test-NexorSkipBigDir 'WinSxS')
+    Check 'keep user dir'              (-not (Test-NexorSkipBigDir 'SteamLibrary'))
+} finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 if ($script:fail -gt 0) {
     Write-Host ('FAILED: ' + $script:fail)
     exit 1

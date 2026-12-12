@@ -220,6 +220,33 @@ function Test-NexorSafePath {
 }
 
 # Размер так, как его видит человек. Меньше мегабайта тоже показываем.
+# Хеш файла. MaxBytes > 0 — быстрый «отпечаток» первых байтов (для больших файлов).
+function Get-NexorFileHash {
+    param([string]$Path, [long]$MaxBytes = 0)
+    if (-not $Path) { return '' }
+    $sha = $null
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'Read')
+        try {
+            if ($MaxBytes -gt 0) {
+                $buf = New-Object byte[] ([int]$MaxBytes)
+                $read = $fs.Read($buf, 0, $buf.Length)
+                $h = $sha.ComputeHash($buf, 0, $read)
+            } else {
+                $h = $sha.ComputeHash($fs)
+            }
+            return ([BitConverter]::ToString($h)).Replace('-', '')
+        } finally { $fs.Dispose() }
+    } catch { return '' }
+    finally { if ($sha) { $sha.Dispose() } }
+}
+
+# Папки, которые не интересны при поиске больших файлов и дубликатов.
+function Test-NexorSkipBigDir([string]$Name) {
+    return ($Name -match '(?i)^(Windows|WinSxS|System32|SysWOW64|Installer|DriverStore|DriverStore\\FileRepository|System Volume Information|\$Recycle\.Bin|Recovery|node_modules|\.git|servicing|assembly|Catroot|Catroot2|Prefetch)$')
+}
+
 function Format-Size([long]$b) {
     if ($b -le 0) { return '0' }
     if ($b -ge 1GB) { return ('{0:N2} ГБ' -f ($b / 1GB)) }
@@ -1424,46 +1451,94 @@ function Invoke-NexorScan {
         }
     }
 
-    # ---------- 8. Duplicates ----------
+    # ---------- 8. Duplicates (по содержимому) ----------
     if (Want 'Duplicates') {
-        Say 86 'Ищу дубликаты больших файлов'
-        $cands = @{}
+        Say 86 'Ищу дубликаты: сравниваю содержимое по SHA-256'
+        $bySize = @{}
         foreach ($d in (Get-NexorDrives)) {
             $stack = New-Object System.Collections.Stack
             $stack.Push($d.Name)
             $seen = 0
             while ($stack.Count -gt 0 -and $seen -lt 300000 -and -not (Test-NexorCancelled $Progress)) {
                 $cur = $stack.Pop()
+                if ($cur -match '(?i)(EdgeCore|EdgeWebView|\\\\Microsoft\\\\Edge\\\\|WinSxS|DriverStore|$Recycle\.Bin|System Volume Information)') { continue }
                 try {
                     $di = New-Object System.IO.DirectoryInfo($cur)
                     foreach ($f in $di.EnumerateFiles()) {
                         $seen++
-                        if ($f.Length -ge 300MB) {
-                            $k = $f.Name + '|' + $f.Length
-                            if (-not $cands.ContainsKey($k)) { $cands[$k] = New-Object System.Collections.ArrayList }
-                            [void]$cands[$k].Add($f.FullName)
-                        }
+                        if ($f.Length -lt 100MB -or $f.Length -gt 1GB) { continue }
+                        $k = [string]$f.Length
+                        if (-not $bySize.ContainsKey($k)) { $bySize[$k] = New-Object System.Collections.ArrayList }
+                        [void]$bySize[$k].Add($f.FullName)
                     }
-                    foreach ($s in $di.EnumerateDirectories()) {
-                        if ($s.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
-                        $stack.Push($s.FullName)
+                    foreach ($sub in $di.EnumerateDirectories()) {
+                        if ($sub.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+                        if (Test-NexorSkipBigDir $sub.Name) { continue }
+                        $stack.Push($sub.FullName)
                     }
                 } catch {}
             }
         }
-        $dups = @($cands.GetEnumerator() | Where-Object { $_.Value.Count -gt 1 -and $_.Key -notmatch '(?i)(WinSxS|DriverStore|EdgeWebView|EdgeCore|steamapps)' } | Select-Object -First 15)
-        if ($dups.Count -gt 0) {
-            $lines = @()
-            [long]$dupBytes = 0
-            foreach ($d2 in $dups) {
-                $sz = [long](($d2.Key -split '\|')[1])
-                $dupBytes += $sz * ($d2.Value.Count - 1)
-                $lines += ('Копий: ' + $d2.Value.Count + ' по ' + [math]::Round($sz / 1MB, 0) + ' МБ')
-                foreach ($v in $d2.Value) { $lines += ('    ' + $v) }
+        $sizeGroups = @($bySize.GetEnumerator() | Where-Object { $_.Value.Count -gt 1 -and $_.Value.Count -le 8 } | Sort-Object { [long]$_.Key } -Descending | Select-Object -First 10)
+        $dups = New-Object System.Collections.ArrayList
+        [long]$hashedBytes = 0
+        foreach ($g in $sizeGroups) {
+            $byHash = @{}
+            foreach ($f in $g.Value) {
+                if ($hashedBytes -gt 6GB) { break }
+                $h = Get-NexorFileHash $f 0
+                if (-not $h) { continue }
+                $hashedBytes += [long]$g.Key
+                if (-not $byHash.ContainsKey($h)) { $byHash[$h] = New-Object System.Collections.ArrayList }
+                [void]$byHash[$h].Add($f)
             }
-            $d = 'Файлы с одинаковым именем и размером: ' + $dups.Count + ' групп. Часто это копии установщиков или дистрибутивов.'
-            $h = 'Сравните файлы (например по хешу) и удалите лишние копии. Автоматически не удаляйте — файлы могут быть разными внутри.'
-            [void]$Results.Add((New-Finding 'Дубликаты' 'Caution' 'Возможные дубликаты больших файлов' $d ($lines -join "`n") $dupBytes $false $h))
+            foreach ($kv in $byHash.GetEnumerator()) {
+                if ($kv.Value.Count -lt 2) { continue }
+                [void]$dups.Add([pscustomobject]@{ Size = [long]$g.Key; Files = @($kv.Value) })
+            }
+        }
+        foreach ($d2 in ($dups | Select-Object -First 8)) {
+            $keep = @($d2.Files | Sort-Object { (Get-Item -LiteralPath $_).LastWriteTime } -Descending)[0]
+            $extra = @($d2.Files | Where-Object { $_ -ne $keep })
+            if ($extra.Count -eq 0) { continue }
+            $lines = @('Копий: ' + $d2.Files.Count + ' по ' + [math]::Round($d2.Size / 1MB, 0) + ' МБ — содержимое совпадает (SHA-256)')
+            $lines += ('    оставить: ' + $keep)
+            foreach ($v in $extra) { $lines += ('    удалить:  ' + $v) }
+            $dd = ($lines -join "`n")
+            $hh = 'Оставлен самый свежий файл. Галочка удалит только копии из списка — оставленный файл не тронет.'
+            [void]$Results.Add((New-Finding 'Дубликаты' 'Caution' ('Дубликат: ' + (Split-Path -Leaf $keep) + ' (' + $d2.Files.Count + ' копии)') $dd ($extra -join "`n") ($d2.Size * ($d2.Files.Count - 1)) $true $hh))
+        }
+    }
+
+    # ---------- 8b. Big files ----------
+    if (Want 'BigFiles') {
+        Say 88 'Ищу самые большие файлы'
+        $big = New-Object System.Collections.ArrayList
+        foreach ($d in (Get-NexorDrives)) {
+            $stack = New-Object System.Collections.Stack
+            $stack.Push($d.Name)
+            $seen = 0
+            while ($stack.Count -gt 0 -and $seen -lt 250000 -and -not (Test-NexorCancelled $Progress)) {
+                $cur = $stack.Pop()
+                if ($cur -match '(?i)(EdgeCore|EdgeWebView|\\\\Microsoft\\\\Edge\\\\|WinSxS|DriverStore|$Recycle\.Bin|System Volume Information)') { continue }
+                try {
+                    $di = New-Object System.IO.DirectoryInfo($cur)
+                    foreach ($f in $di.EnumerateFiles()) {
+                        $seen++
+                        if ($f.Length -ge 100MB) { [void]$big.Add($f) }
+                    }
+                    foreach ($sub in $di.EnumerateDirectories()) {
+                        if ($sub.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+                        if (Test-NexorSkipBigDir $sub.Name) { continue }
+                        $stack.Push($sub.FullName)
+                    }
+                } catch {}
+            }
+        }
+        foreach ($f in (@($big | Where-Object { $_.Name -notmatch '(?i)^(pagefile|hiberfil|swapfile)\.sys$' } | Sort-Object Length -Descending | Select-Object -First 25))) {
+            $dd = 'Большой файл: ' + [math]::Round($f.Length / 1MB, 0) + ' МБ, изменён ' + $f.LastWriteTime.ToString('dd.MM.yyyy') + '. Папка: ' + (Split-Path -Parent $f.FullName)
+            $hh = 'Решите, нужен ли файл: видео, образы, архивы и старые установщики часто занимают десятки гигабайт. Если сомневаетесь — откройте папку.'
+            [void]$Results.Add((New-Finding 'Большие файлы' 'Caution' ('Большой файл: ' + $f.Name) $dd $f.FullName $f.Length $true $hh))
         }
     }
 

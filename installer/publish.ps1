@@ -3,17 +3,14 @@
   Собирает NEXOR и публикует обновление на GitHub Releases.
 
 .DESCRIPTION
-  Поднимает версию, пересобирает NEXOR.exe и установщик, вшивает адрес обновлений
-  вида https://github.com/<owner>/<repo>/releases/latest/download, кладёт в
-  installer\output\release два файла (version.txt и NEXOR-Setup.exe) и, если задан
-  токен, создаёт релиз и загружает их через GitHub API.
+  Поднимает версию, пересобирает NEXOR.exe и установщик, делает переносной ZIP,
+  считает SHA256, вшивает адрес обновлений
+  https://github.com/<owner>/<repo>/releases/latest/download и (если задан токен)
+  создаёт релиз с четырьмя файлами: NEXOR-Setup.exe, NEXOR-Portable.zip,
+  version.txt, SHA256SUMS.txt.
 
 .EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File installer\publish.ps1 -Repo "tenttello/nexor"
-
-.EXAMPLE
-  $env:GITHUB_TOKEN = "ghp_xxx"
-  powershell -NoProfile -ExecutionPolicy Bypass -File installer\publish.ps1 -Repo "tenttello/nexor" -Notes "Поиск, сортировка, история"
+  powershell -NoProfile -ExecutionPolicy Bypass -File installer\publish.ps1 -Repo "grusshiin-cloud/nexor"
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Repo,
@@ -49,27 +46,12 @@ $url = 'https://github.com/' + $Repo.Trim('/') + '/releases/latest/download'
 Write-Host ('Версия: ' + $old + ' -> ' + $Version) -ForegroundColor Cyan
 Write-Host ('Адрес обновлений: ' + $url) -ForegroundColor Cyan
 
-# ---- правки версии и адреса ----
-$src = [regex]::Replace($src, '(\$Global:NexorVersion = '')([0-9.]+)('')', ('${1}' + $Version + '${3}'))
-[IO.File]::WriteAllText($ps1, $src, (New-Object Text.UTF8Encoding($true)))
+& (Join-Path $PSScriptRoot 'set-version.ps1') -Version $Version | Out-Null
 
-$csT = [IO.File]::ReadAllText($cs, [Text.Encoding]::UTF8)
-$csT = [regex]::Replace($csT, 'AssemblyVersion\("[0-9.]+"\)', ('AssemblyVersion("' + $Version + '.0")'))
-$csT = [regex]::Replace($csT, 'AssemblyFileVersion\("[0-9.]+"\)', ('AssemblyFileVersion("' + $Version + '.0")'))
-[IO.File]::WriteAllText($cs, $csT, (New-Object Text.UTF8Encoding($false)))
-
+# адрес обновлений в установщик
 $issT = [IO.File]::ReadAllText($iss, [Text.Encoding]::UTF8)
-$issT = [regex]::Replace($issT, 'AppVersion "[0-9.]+"', ('AppVersion "' + $Version + '"'))
 $issT = [regex]::Replace($issT, '#define UpdateUrl ".*"', ('#define UpdateUrl "' + $url + '"'))
 [IO.File]::WriteAllText($iss, $issT, (New-Object Text.UTF8Encoding($false)))
-
-# заголовок краткой инструкции
-$txt = Join-Path $root 'КАК УСТАНОВИТЬ.txt'
-if (Test-Path -LiteralPath $txt) {
-    $t = [IO.File]::ReadAllText($txt, [Text.Encoding]::UTF8)
-    $t = [regex]::Replace($t, 'NEXOR [0-9]+\.[0-9]+\.[0-9]+ —', ('NEXOR ' + $Version + ' —'))
-    [IO.File]::WriteAllText($txt, $t, (New-Object Text.UTF8Encoding($false)))
-}
 
 # ---- сборка exe ----
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -93,10 +75,10 @@ Write-Host ('  готово: ' + $exePath) -ForegroundColor Green
 # ---- сборка установщика ----
 $candidates = @(
     $Iscc,
-    'D:\DSH-Reports\tmp-setup\Inno\ISCC.exe',
     (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
     'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
-    'C:\Program Files\Inno Setup 6\ISCC.exe'
+    'C:\Program Files\Inno Setup 6\ISCC.exe',
+    'D:\DSH-Reports\tmp-setup\Inno\ISCC.exe'
 )
 $isccExe = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 if (-not $isccExe) { Fail 'не найден ISCC.exe (Inno Setup 6). Укажите путь через -Iscc' }
@@ -106,22 +88,30 @@ if ($LASTEXITCODE -ne 0) { Fail 'ISCC завершился с ошибкой' }
 $setup = Join-Path $root ('installer\output\NEXOR-Setup-' + $Version + '.exe')
 if (-not (Test-Path -LiteralPath $setup)) { Fail ('установщик не появился: ' + $setup) }
 
+# ---- переносной ZIP ----
+Write-Host 'Собираю переносной ZIP...'
+$portable = [string](& (Join-Path $PSScriptRoot 'make-portable.ps1') -Version $Version | Select-Object -Last 1)
+if (-not (Test-Path -LiteralPath $portable)) { Fail ('ZIP не появился: ' + $portable) }
+
 # ---- комплект для релиза ----
 $stage = Join-Path $root 'installer\output\release'
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item -LiteralPath $setup -Destination (Join-Path $stage 'NEXOR-Setup.exe') -Force
+Copy-Item -LiteralPath $portable -Destination (Join-Path $stage 'NEXOR-Portable.zip') -Force
 Set-Content -LiteralPath (Join-Path $stage 'version.txt') -Value $Version -Encoding ASCII
+& (Join-Path $PSScriptRoot 'make-checksums.ps1') -Dir $stage | Out-Null
 Write-Host ('Комплект релиза: ' + $stage) -ForegroundColor Green
 
 # ---- публикация ----
 $tag = 'v' + $Version
+$assets = @('NEXOR-Setup.exe', 'NEXOR-Portable.zip', 'version.txt', 'SHA256SUMS.txt')
 if ($SkipUpload) {
     Write-Host 'Загрузка пропущена (-SkipUpload).' -ForegroundColor Yellow
 } elseif (-not $Token) {
     Write-Host 'Токен GitHub не задан: загрузите файлы вручную.' -ForegroundColor Yellow
     Write-Host ('  1) https://github.com/' + $Repo + '/releases/new')
-    Write-Host ('  2) тег ' + $tag + ', прикрепите NEXOR-Setup.exe и version.txt из ' + $stage)
+    Write-Host ('  2) тег ' + $tag + ', прикрепите файлы из ' + $stage)
     if ($OpenPage) { Start-Process ('https://github.com/' + $Repo + '/releases/new') }
 } else {
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
@@ -141,9 +131,19 @@ if ($SkipUpload) {
             Write-Host ('Релиз уже есть: ' + $release.html_url) -ForegroundColor Yellow
         } catch { Fail ('не удалось создать релиз: ' + $_.Exception.Message) }
     }
+    # если публикуем повторно — убираем старые файлы с теми же именами
+    try {
+        $existing = Invoke-RestMethod -Method Get -Uri ('https://api.github.com/repos/' + $Repo + '/releases/' + $release.id + '/assets') -Headers $headers
+        foreach ($a in @($existing)) {
+            if ($assets -contains $a.name) {
+                Invoke-RestMethod -Method Delete -Uri ('https://api.github.com/repos/' + $Repo + '/releases/assets/' + $a.id) -Headers $headers | Out-Null
+            }
+        }
+    } catch {}
     $upload = ($release.upload_url -replace '\{.*$', '')
-    foreach ($f in @((Join-Path $stage 'NEXOR-Setup.exe'), (Join-Path $stage 'version.txt'))) {
-        $name = Split-Path $f -Leaf
+    foreach ($name in $assets) {
+        $f = Join-Path $stage $name
+        if (-not (Test-Path -LiteralPath $f)) { continue }
         try {
             Invoke-RestMethod -Method Post -Uri ($upload + '?name=' + $name) -Headers $headers -Body ([IO.File]::ReadAllBytes($f)) -ContentType 'application/octet-stream' | Out-Null
             Write-Host ('  загружен ' + $name) -ForegroundColor Green
@@ -155,5 +155,6 @@ if ($SkipUpload) {
 
 Write-Host ''
 Write-Host ('Готово. Установщик: ' + $setup)
+Write-Host ('Переносная версия: ' + $portable)
 Write-Host ('Обновления для клиентов: ' + $url)
 Write-Host 'Не забудьте закоммитить и запушить исходники в репозиторий.'

@@ -1,6 +1,6 @@
 ﻿# NEXOR - system audit tool
 param()
-$Global:NexorVersion = '1.0.7'
+$Global:NexorVersion = '1.1.0'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, Microsoft.VisualBasic
 
@@ -452,6 +452,8 @@ if ($wantAdmin -and -not $admin -and -not $isElevatedArg -and -not $isWidgetArg 
         <Button x:Name="BtnServiceOn" Style="{StaticResource Btn}" Content="Включить службу" IsEnabled="False" MinWidth="140" Margin="0,0,8,0" Visibility="Collapsed"
                 ToolTip="Возвращает службе её прежний тип запуска и запускает её."/>
         <Button x:Name="BtnUninstall" Style="{StaticResource Btn}" Content="Удалить программу" IsEnabled="False" MinWidth="150" Margin="0,0,8,0" Visibility="Collapsed"/>
+        <Button x:Name="BtnRecycle" Style="{StaticResource Btn}" Content="Корзина" MinWidth="96" Margin="0,0,8,0"
+                ToolTip="Открыть Корзину: оттуда можно вернуть удалённые файлы."/>
         <Button x:Name="BtnOpen" Style="{StaticResource Btn}" Content="Открыть папку" IsEnabled="False" MinWidth="118"/>
         <Button x:Name="BtnDelete" Style="{StaticResource BtnDanger}" Content="Удалить" IsEnabled="False" MinWidth="96" Margin="8,0,0,0"/>
       </StackPanel>
@@ -493,6 +495,8 @@ if ($wantAdmin -and -not $admin -and -not $isElevatedArg -and -not $isWidgetArg 
               <TextBlock Text="служебное, система" FontSize="10.5" Foreground="#8A8F98"/>
             </StackPanel>
           </Border>
+
+          <TextBlock x:Name="TxtLifetime" Text="" FontSize="10.5" Foreground="#8A8F98" TextWrapping="Wrap" Margin="2,0,2,10"/>
 
           <Border Background="#EB14161A" CornerRadius="11" Padding="13" Margin="0,0,0,12">
             <StackPanel>
@@ -923,13 +927,13 @@ $ListFindings = G 'ListFindings'
 $TxtPhase = G 'TxtPhase'
 $ProgressRail = G 'ProgressRail'
 $ProgressFill = G 'ProgressFill'
-$StatSafe = G 'StatSafe'; $StatSafeSize = G 'StatSafeSize'
+$StatSafe = G 'StatSafe'; $StatSafeSize = G 'StatSafeSize'; $TxtLifetime = G 'TxtLifetime'
 $StatCaution = G 'StatCaution'; $StatCautionSize = G 'StatCautionSize'
 $StatNever = G 'StatNever'
 $StatSelected = G 'StatSelected'; $StatSelectedSize = G 'StatSelectedSize'
 $TxtStatus = G 'TxtStatus'; $TxtAdmin = G 'TxtAdmin'
 $MainStatusBar = G 'MainStatusBar'
-$BtnDelete = G 'BtnDelete'; $BtnOpen = G 'BtnOpen'
+$BtnDelete = G 'BtnDelete'; $BtnOpen = G 'BtnOpen'; $BtnRecycle = G 'BtnRecycle'
 $BtnService = G 'BtnService'; $BtnServiceOn = G 'BtnServiceOn'; $BtnUninstall = G 'BtnUninstall'
 $BtnScanAll = G 'BtnScanAll'; $BtnJunk = G 'BtnJunk'; $BtnServices = G 'BtnServices'
 $BtnApps = G 'BtnApps'; $BtnReport = G 'BtnReport'
@@ -1281,6 +1285,101 @@ function Add-NexorHistory {
         ($list | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $path -Encoding UTF8
     } catch {}
 }
+function Get-NexorOnboardedPath {
+    $dir = Join-Path $env:LOCALAPPDATA 'NEXOR'
+    if (-not [System.IO.Directory]::Exists($dir)) { try { [void][System.IO.Directory]::CreateDirectory($dir) } catch {} }
+    return (Join-Path $dir 'onboarded.txt')
+}
+
+function Get-NexorLifetimeStats {
+    $res = @{ Freed = [long]0; Scans = 0; Deletes = 0 }
+    try {
+        $p = Get-NexorHistoryPath
+        if (Test-Path -LiteralPath $p) {
+            $parsed = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($e in $parsed) {
+                if (-not $e -or -not $e.kind) { continue }
+                if ($e.kind -eq 'scan') { $res.Scans++ }
+                if ($e.kind -eq 'delete') {
+                    $res.Deletes++
+                    if ($e.bytes) { $res.Freed += [long]$e.bytes }
+                }
+            }
+        }
+    } catch {}
+    return $res
+}
+
+function Update-LifetimeStats {
+    try {
+        $s = Get-NexorLifetimeStats
+        if ($s.Scans -eq 0 -and $s.Freed -le 0) {
+            $TxtLifetime.Text = 'Истории пока нет — начните с проверки.'
+        } elseif ($s.Freed -le 0) {
+            $TxtLifetime.Text = 'Проверок: ' + $s.Scans + ' · удалений: ' + $s.Deletes
+        } else {
+            $TxtLifetime.Text = 'Освобождено: ' + (Format-Size $s.Freed) + ' · проверок: ' + $s.Scans
+        }
+    } catch {}
+}
+
+function Show-NexorOnboarding {
+    param([switch]$Preview)
+    $xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NEXOR" Width="560" SizeToContent="Height" WindowStartupLocation="CenterScreen"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize">
+  <Border CornerRadius="16" Background="#15181E" BorderBrush="#2A303A" BorderThickness="1" Padding="26">
+    <StackPanel>
+      <TextBlock Text="Добро пожаловать в NEXOR" FontSize="22" FontWeight="Bold" Foreground="#E8EAED"/>
+      <TextBlock Text="Три шага — и компьютер станет чище." FontSize="13" Foreground="#9AA0AA" Margin="0,4,0,16"/>
+
+      <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+        <Border Width="26" Height="26" CornerRadius="13" Background="#2A303A"><TextBlock Text="1" Foreground="#E8EAED" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <TextBlock Text="Проверьте, какие диски включены (кнопка «Настройки»)." Foreground="#D8DCE3" FontSize="12.5" Margin="10,4,0,0"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+        <Border Width="26" Height="26" CornerRadius="13" Background="#2A303A"><TextBlock Text="2" Foreground="#E8EAED" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <TextBlock Text="Нажмите «Начать проверку» и подождите — NEXOR всё найдёт сам." Foreground="#D8DCE3" FontSize="12.5" Margin="10,4,0,0"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
+        <Border Width="26" Height="26" CornerRadius="13" Background="#2A303A"><TextBlock Text="3" Foreground="#E8EAED" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <TextBlock Text="Отметьте безопасное и нажмите «Удалить» — файлы уйдут в Корзину, их можно вернуть." Foreground="#D8DCE3" FontSize="12.5" Margin="10,4,0,0" TextWrapping="Wrap" MaxWidth="420"/>
+      </StackPanel>
+
+      <CheckBox x:Name="ChkOnbAgain" Content="Показывать при следующем запуске" Foreground="#9AA0AA" FontSize="11.5" Margin="0,0,0,14"/>
+
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="BtnOnbLater" Content="Позже" MinWidth="90" Height="34" Margin="0,0,8,0"/>
+        <Button x:Name="BtnOnbSettings" Content="Настроить диски" MinWidth="130" Height="34" Margin="0,0,8,0"/>
+        <Button x:Name="BtnOnbScan" Content="Проверить компьютер" MinWidth="160" Height="34" Background="#3B82F6" Foreground="White" BorderThickness="0"/>
+      </StackPanel>
+    </StackPanel>
+  </Border>
+</Window>
+'@
+    try {
+        $w = [System.Windows.Markup.XamlReader]::Parse($xaml)
+        $script:onbAction = ''
+        $w.FindName('BtnOnbScan').Add_Click({ $script:onbAction = 'scan'; $w.Close() })
+        $w.FindName('BtnOnbSettings').Add_Click({ $script:onbAction = 'settings'; $w.Close() })
+        $w.FindName('BtnOnbLater').Add_Click({ $script:onbAction = 'later'; $w.Close() })
+        if ($Preview) {
+            $t = New-Object Windows.Threading.DispatcherTimer
+            $t.Interval = [TimeSpan]::FromMilliseconds(700)
+            $t.Add_Tick({ $t.Stop(); $w.Close() })
+            $t.Start()
+        }
+        $w.ShowDialog() | Out-Null
+        if (-not $w.FindName('ChkOnbAgain').IsChecked) {
+            try { Set-Content -LiteralPath (Get-NexorOnboardedPath) -Value '1' -Encoding ASCII } catch {}
+        }
+        if ($script:onbAction -eq 'scan') { Start-Scan 'All' }
+        elseif ($script:onbAction -eq 'settings') { Show-SettingsDialog }
+    } catch {}
+}
+
 function Show-HistoryDialog {
     $path = Get-NexorHistoryPath
     $lines = @()
@@ -1721,6 +1820,12 @@ $timer.Add_Tick({
         })
         Update-RunSectionButton
         Set-SectionHint
+        Update-LifetimeStats
+        try {
+            if ($Global:NexorTray -and -not $sync['Cancel']) {
+                $Global:NexorTray.ShowBalloonTip(6000, 'NEXOR', ('Проверка завершена. Найдено пунктов: ' + $Global:AllRows.Count), [System.Windows.Forms.ToolTipIcon]::Info)
+            }
+        } catch {}
         if ($sync['Cancel']) {
             $TxtPhase.Text = 'Сканирование остановлено'
             $TxtStatus.Text = 'Остановлено — показаны уже найденные пункты'
@@ -1749,7 +1854,7 @@ $Global:Sections = [ordered]@{
     'Games'    = @{ Label = 'Игры';       Hint = 'установленные игры и следы удалённых'; Modes = @('Games'); Cats = @('Игры') }
     'Services' = @{ Label = 'Службы';     Hint = 'сторонние службы и автозагрузка'; Modes = @('Services'); Cats = @('Службы', 'Автозагрузка') }
     'Apps'     = @{ Label = 'Программы';  Hint = 'установленные программы и приложения Магазина'; Modes = @('Apps'); Cats = @('Программы') }
-    'Misc'     = @{ Label = 'Разное';     Hint = 'дубликаты, пустые папки, ярлыки, диски, стабильность'; Modes = @('Duplicates', 'EmptyDirs', 'Shortcuts', 'Disks', 'Stability'); Cats = @('Дубликаты', 'Пустые папки', 'Ярлыки', 'Диски', 'Стабильность') }
+    'Misc'     = @{ Label = 'Разное';     Hint = 'дубликаты, большие файлы, пустые папки, ярлыки, диски, стабильность'; Modes = @('Duplicates', 'BigFiles', 'EmptyDirs', 'Shortcuts', 'Disks', 'Stability'); Cats = @('Дубликаты', 'Большие файлы', 'Пустые папки', 'Ярлыки', 'Диски', 'Стабильность') }
 }
 $Global:Section = 'Junk'
 $Global:SectionReady = $false
@@ -1823,6 +1928,7 @@ $BtnRunSection.Add_Click({
     Start-Scan ($s.Modes -join ',') $s.Cats
 })
 $BtnScanAll.Add_Click({ Start-Scan 'All' })
+$BtnRecycle.Add_Click({ try { Start-Process 'shell:RecycleBinFolder' } catch {} })
 Set-Section 'Junk'
 # ---- open folder ----
 $BtnOpen.Add_Click({
@@ -2224,7 +2330,7 @@ $BtnDelete.Add_Click({
     $ans = [System.Windows.MessageBox]::Show($msg, 'NEXOR · подтверждение удаления', [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Warning)
     if ($ans -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
-    $ok = 0; $fail = 0; $failedPaths = @(); $okItems = 0; $busy = 0
+    $ok = 0; $fail = 0; $failedPaths = @(); $okItems = 0; $busy = 0; $deletedBytes = [long]0
     Log-Nexor ('удаление: путей ' + $targets.Count + ', из них не-NTFS ' + $nonNtfs.Count)
     foreach ($p in $targets) {
         $targetOk = $true
@@ -2283,11 +2389,12 @@ $BtnDelete.Add_Click({
                 -not (Get-ChildItem -LiteralPath $rp -Force -EA SilentlyContinue | Select-Object -First 1)) { continue }
             $allOk = $false; break
         }
-        if ($allOk -and $rowPaths.Count -gt 0) { $Global:AllRows.Remove($row) }
+        if ($allOk -and $rowPaths.Count -gt 0) { $deletedBytes += [long]$row.SizeBytes; $Global:AllRows.Remove($row) }
     }
     Apply-Filter $Global:FilterSev
     Update-Stats
     Update-Chips
+    Update-LifetimeStats
 
     $msg2 = "Готово.`n`nУдалено объектов: $ok из $($targets.Count). Внутри них файлов и папок: $okItems.`nОшибок: $fail`n`nМесто освободится после очистки Корзины."
     if ($busy -gt 0) {
@@ -2299,9 +2406,10 @@ $BtnDelete.Add_Click({
     if ($fail -gt 0) {
         $msg2 += "`n`nНе удалось:`n" + (($failedPaths | Select-Object -First 8) -join "`n")
     }
+    $msg2 += "`n`nВернуть файлы можно из Корзины — кнопка «Корзина» на нижней панели."
     Add-NexorHistory ([pscustomobject]@{
         kind = 'delete'; time = (Get-Date).ToString('o')
-        ok = $ok; fail = $fail; busy = $busy; items = $okItems
+        ok = $ok; fail = $fail; busy = $busy; items = $okItems; bytes = $deletedBytes
     })
     [System.Windows.MessageBox]::Show($msg2, 'NEXOR', 'OK', 'Information')
 })
@@ -3063,5 +3171,12 @@ if (-not $Global:IsWidget) {
 # В обработчиках интерфейса не превращаем каждую незначительную ошибку
 # в модальное окно: критичные операции сами используют -ErrorAction Stop.
 $ErrorActionPreference = 'Continue'
+
+try { Update-LifetimeStats } catch {}
+
+# Первый запуск: короткий онбординг (у виджета — не показываем).
+if (-not $Global:IsWidget -and -not (Test-Path -LiteralPath (Get-NexorOnboardedPath))) {
+    try { Show-NexorOnboarding } catch {}
+}
 
 $null = $win.ShowDialog()
