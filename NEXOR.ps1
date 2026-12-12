@@ -1,6 +1,6 @@
 ﻿# NEXOR - system audit tool
 param()
-$Global:NexorVersion = '1.2.0'
+$Global:NexorVersion = '1.2.1'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, Microsoft.VisualBasic
 

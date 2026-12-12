@@ -5,7 +5,7 @@
 ; =============================================================
 
 #define AppName "NEXOR"
-#define AppVersion "1.2.0"
+#define AppVersion "1.2.1"
 #define AppPublisher "NEXOR"
 ; Адрес папки обновлений (version.txt + NEXOR-Setup.exe). Пусто — не задаётся.
 #define UpdateUrl "https://github.com/grusshiin-cloud/nexor/releases/latest/download"
@@ -61,6 +61,7 @@ Source: "..\NEXOR.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\КАК УСТАНОВИТЬ.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "..\lib\Scanner.ps1"; DestDir: "{app}\lib"; Flags: ignoreversion
+Source: "..\lib\DiskMap.ps1"; DestDir: "{app}\lib"; Flags: ignoreversion
 Source: "..\tests\Test-Nexor.ps1"; DestDir: "{app}\tests"; Flags: ignoreversion
 
 [Icons]
