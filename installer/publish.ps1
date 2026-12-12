@@ -61,9 +61,9 @@ if (-not (Test-Path -LiteralPath $sma)) { Fail 'не найден System.Managem
 $exePath = Join-Path $root 'NEXOR.exe'
 $cscArgs = @(
     '/nologo', '/target:winexe', '/optimize+',
-    ('/win32icon:"' + (Join-Path $root 'NEXOR.ico') + '"'),
-    ('/out:"' + $exePath + '"'),
-    ('/r:"' + $sma + '"'),
+    ('/win32icon:' + (Join-Path $root 'NEXOR.ico')),
+    ('/out:' + $exePath),
+    ('/r:' + $sma),
     '/r:System.dll', '/r:System.Core.dll', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
     (Join-Path $root 'launcher\NEXOR.cs')
 )
