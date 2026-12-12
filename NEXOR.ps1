@@ -1,6 +1,6 @@
 ﻿# NEXOR - system audit tool
 param()
-$Global:NexorVersion = '1.0.5'
+$Global:NexorVersion = '1.0.6'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, Microsoft.VisualBasic
 
@@ -1326,7 +1326,10 @@ function Get-NexorRemoteText {
     if ($Url -match '(?i)^https?://') {
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
         $r = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 15 -MaximumRedirection 5
-        return [string]$r.Content
+        $c = $r.Content
+        # PowerShell 5.1 может вернуть содержимое байтами — декодируем как UTF-8.
+        if ($c -is [byte[]]) { return [Text.Encoding]::UTF8.GetString($c) }
+        return [string]$c
     }
     if (Test-Path -LiteralPath $Url) { return [string](Get-Content -LiteralPath $Url -Raw -Encoding UTF8) }
     throw 'источник не найден'

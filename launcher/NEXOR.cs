@@ -16,8 +16,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("NEXOR")]
 [assembly: AssemblyProduct("NEXOR")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 NEXOR")]
-[assembly: AssemblyVersion("1.0.5.0")]
-[assembly: AssemblyFileVersion("1.0.5.0")]
+[assembly: AssemblyVersion("1.0.6.0")]
+[assembly: AssemblyFileVersion("1.0.6.0")]
 
 namespace Nexor
 {
